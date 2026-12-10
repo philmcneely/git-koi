@@ -10,7 +10,7 @@ use git_koi::behavior::{Behavior, select_behavior};
 use git_koi::coat::KoiBody;
 use git_koi::collect::{GhCli, collect_account_snapshot};
 use git_koi::history::AccountSnapshot;
-use git_koi::koi::derive_koi_development;
+use git_koi::koi::{KoiDevelopment, RecentStreak, derive_koi_development};
 use git_koi::output::{
     ExportScale, encode_gif_scaled, encode_png_scaled, encode_sized_preview_html,
 };
@@ -31,8 +31,8 @@ through yesterday (UTC), the last complete day.
 Writes to standard output, or replaces FILE only after collection succeeds.
 Requires an authenticated GitHub CLI; in GitHub Actions, set GH_TOKEN to github.token.
 Render a collected SNAPSHOT into DIR: koi.gif swims the behavior chosen for its
-observation date, koi.png is the still koi, and preview.html shows both on light and
-dark backgrounds. BODY is {body_names}.
+observation date, koi.png is the still koi, preview.html shows both on light and
+dark backgrounds, and koi-line.txt is one line describing the day's koi. BODY is {body_names}.
 The pond is {default_pond_size} native pixels unless --size gives another, each side at least
 {min_side_pixels} and its area at most {max_area_pixels} pixels, as in {max_side_pixels}x{min_side_pixels}; in a pond that is not
 square the koi swims a new track each day, and a longer track makes a longer loop. Each
@@ -196,7 +196,7 @@ fn run_render(snapshot_path: &Path, render_options: RenderOptions) -> ExitCode {
 fn render_day(
     snapshot_path: &Path,
     render_options: &RenderOptions,
-) -> Result<[(&'static str, Vec<u8>); 3], String> {
+) -> Result<[(&'static str, Vec<u8>); 4], String> {
     let RenderOptions {
         koi_body,
         pond_size,
@@ -235,10 +235,12 @@ fn render_day(
         pond_size.width_pixels() * export_scale.pixels_per_native_pixel(),
         pond_size.height_pixels() * export_scale.pixels_per_native_pixel(),
     );
+    let koi_line = compose_koi_line(behavior, &koi_development);
     Ok([
         ("koi.gif", gif_bytes),
         ("koi.png", png_bytes),
         ("preview.html", preview_html.into_bytes()),
+        ("koi-line.txt", format!("{koi_line}\n").into_bytes()),
     ])
 }
 
@@ -255,6 +257,42 @@ fn name_body(koi_body: KoiBody) -> &'static str {
         .find(|(_, named_body)| *named_body == koi_body)
         .map(|(body_name, _)| *body_name)
         .expect("every body has a name")
+}
+
+fn compose_koi_line(behavior: Behavior, koi_development: &KoiDevelopment) -> String {
+    let behavior_phrase = match behavior {
+        Behavior::DeepRest => "Deep resting",
+        Behavior::Rest => "Resting",
+        Behavior::SurfaceFeeding => "Surface feeding",
+        Behavior::Dart => "Darting",
+        Behavior::Cruise => "Cruising",
+    };
+    let contributions = format_contributions(koi_development.total_contributions);
+    let contributions_word = if koi_development.total_contributions == 1 {
+        "contribution"
+    } else {
+        "contributions"
+    };
+    match &koi_development.streaks.recent {
+        Some(RecentStreak::Current(streak_weeks)) => format!(
+            "{behavior_phrase} today · {}-week streak · {contributions} {contributions_word}",
+            streak_weeks.len()
+        ),
+        _ => format!("{behavior_phrase} today · {contributions} {contributions_word}"),
+    }
+}
+
+/// Format a contribution count with comma thousands separators: 5212 → "5,212".
+fn format_contributions(n: u64) -> String {
+    let digits = n.to_string();
+    let mut result = String::with_capacity(digits.len() + digits.len() / 3);
+    for (i, digit) in digits.chars().rev().enumerate() {
+        if i > 0 && i % 3 == 0 {
+            result.push(',');
+        }
+        result.push(digit);
+    }
+    result.chars().rev().collect()
 }
 
 fn describe_behavior(behavior: Behavior) -> &'static str {
@@ -328,5 +366,15 @@ mod tests {
             body_sentence.contains(&format!("{default_name} (the default)")),
             "{body_sentence}"
         );
+    }
+
+    #[test]
+    fn format_contributions_inserts_comma_thousands_separators() {
+        assert_eq!(format_contributions(0), "0");
+        assert_eq!(format_contributions(999), "999");
+        assert_eq!(format_contributions(1_000), "1,000");
+        assert_eq!(format_contributions(5_212), "5,212");
+        assert_eq!(format_contributions(100_000), "100,000");
+        assert_eq!(format_contributions(1_234_567), "1,234,567");
     }
 }
